@@ -115,6 +115,12 @@ Windows 可在设备管理器中查看对应的 `COM` 端口。
 python3 scripts/build.py echoear flash -p /dev/cu.usbmodemXXXX
 ```
 
+仅监听：
+
+```bash
+python scripts/build.py echoear monitor -p /dev/cu.usbmodemXXXX
+```
+
 烧录后立即监听：
 
 ```bash

@@ -430,6 +430,21 @@ bool BackendService::ConnectNotificationMqtt()
             return;
         }
 
+        const bool screen_changed = cJSON_IsString(type)
+            && std::strcmp(type->valuestring, "screen.changed") == 0
+            && cJSON_IsNumber(revision)
+            && revision->valueint == 1;
+        if (screen_changed)
+        {
+            cJSON_Delete(message_root);
+            ESP_LOGI(kTag, "收到屏幕设置变更提示，准备同步亮度与熄屏时间");
+            Application::GetInstance().Schedule([this]()
+            {
+                StartScreenSettingsSync();
+            });
+            return;
+        }
+
         const bool weather_changed = cJSON_IsString(type)
             && std::strcmp(type->valuestring, "weather.changed") == 0
             && cJSON_IsNumber(revision)

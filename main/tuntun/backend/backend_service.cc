@@ -434,6 +434,27 @@ void BackendService::ExecuteWeatherAnnouncementJob(WeatherAnnouncementTaskContex
 }
 
 /**
+ * @brief 执行屏幕亮度与熄屏时间同步任务。
+ */
+void BackendService::ExecuteScreenSettingsSyncJob()
+{
+    try
+    {
+        RunScreenSettingsSync();
+    }
+    catch (const std::exception &exception)
+    {
+        ESP_LOGE(kTag, "屏幕设置同步任务异常，原因=%s", exception.what());
+    }
+    catch (...)
+    {
+        ESP_LOGE(kTag, "屏幕设置同步任务发生未知异常");
+    }
+    std::lock_guard<std::mutex> lock(screen_settings_mutex_);
+    screen_settings_task_handle_ = nullptr;
+}
+
+/**
  * @brief 执行主动通知同步任务。
  */
 void BackendService::ExecuteNotificationSyncJob()
@@ -525,6 +546,9 @@ void BackendService::ExecuteBackendJob(const BackendJob& job)
     case BackendJobType::WeatherAnnouncement:
         ExecuteWeatherAnnouncementJob(
             static_cast<WeatherAnnouncementTaskContext*>(job.context));
+        break;
+    case BackendJobType::ScreenSettingsSync:
+        ExecuteScreenSettingsSyncJob();
         break;
     case BackendJobType::NotificationSync:
         ExecuteNotificationSyncJob();
@@ -1281,4 +1305,113 @@ bool BackendService::InterruptNotificationPlayback()
     }
     notification_playback_interrupted_.store(true);
     return true;
+}
+
+/**
+ * @brief 在网络和设备凭据可用时把屏幕亮度与熄屏时间同步加入常驻后端 Worker。
+ * @details 屏幕设置不受屏保激活状态限制，任何时刻收到后端变更提示都应生效。
+ */
+void BackendService::StartScreenSettingsSync()
+{
+    if (!network_connected_.load())
+    {
+        return;
+    }
+
+    bool has_device_credential = false;
+    {
+        std::lock_guard<std::mutex> lock(binding_mutex_);
+        has_device_credential = !device_access_token_.empty();
+    }
+    if (!has_device_credential)
+    {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(screen_settings_mutex_);
+        if (screen_settings_task_handle_ != nullptr)
+        {
+            return;
+        }
+        screen_settings_task_handle_ = backend_worker_task_handle_;
+    }
+
+    if (!EnqueueBackendJob(BackendJobType::ScreenSettingsSync))
+    {
+        std::lock_guard<std::mutex> lock(screen_settings_mutex_);
+        screen_settings_task_handle_ = nullptr;
+        ESP_LOGE(kTag, "后端 Worker 队列已满，无法安排屏幕设置同步");
+    }
+}
+
+/**
+ * @brief 使用设备 Token 获取、校验并应用屏幕亮度与熄屏时间。
+ * @details HTTP 和 JSON 处理全部在常驻后端 Worker 中执行，不阻塞 LVGL、音频或应用主任务。
+ */
+void BackendService::RunScreenSettingsSync()
+{
+    if (!network_connected_.load())
+    {
+        return;
+    }
+
+    std::string access_token;
+    {
+        std::lock_guard<std::mutex> lock(binding_mutex_);
+        access_token = device_access_token_;
+    }
+    if (access_token.empty())
+    {
+        return;
+    }
+
+    const HttpResponse response = SendJsonRequest(
+        "GET", kScreenSettingsPath, access_token, "", kMaxApiResponseBytes,
+        kHttpTimeoutMs);
+    if (!IsCurrentDeviceCredential(access_token))
+    {
+        return;
+    }
+
+    cJSON *root = nullptr;
+    cJSON *data = nullptr;
+    std::string response_message;
+    bool parsed = response.transport_succeeded && response.status_code == 200
+        && ParseSuccessData(response.body, &root, &data, response_message);
+
+    uint32_t brightness = 0;
+    uint32_t auto_off_seconds = 0;
+    if (parsed)
+    {
+        cJSON *brightness_item = cJSON_GetObjectItemCaseSensitive(data, "brightness");
+        cJSON *auto_off_item = cJSON_GetObjectItemCaseSensitive(data, "auto_off_seconds");
+        parsed = ReadUnsignedInteger(brightness_item, true, brightness)
+            && brightness <= 100
+            && ReadUnsignedInteger(auto_off_item, true, auto_off_seconds)
+            && (auto_off_seconds == 0
+                || (auto_off_seconds >= 5 && auto_off_seconds <= 3600));
+    }
+    cJSON_Delete(root);
+
+    if (!parsed)
+    {
+        ESP_LOGW(kTag, "屏幕设置同步失败，HTTP 状态码=%d", response.status_code);
+        return;
+    }
+
+    // 硬件与 NVS 操作必须在主任务上下文执行：后端 worker 任务栈不满足 flash 缓存禁用期间的
+    // 栈校验（esp_task_stack_is_sane_cache_disabled），直接写 NVS 会触发 assert 重启。
+    Application::GetInstance().Schedule([brightness, auto_off_seconds]() {
+        auto &board = Board::GetInstance();
+        Backlight *backlight = board.GetBacklight();
+        if (backlight != nullptr)
+        {
+            backlight->SetBrightness(static_cast<uint8_t>(brightness), true);
+        }
+        board.SetScreenAutoOffTimeout(static_cast<int>(auto_off_seconds));
+    });
+    ESP_LOGI(kTag, "屏幕设置同步成功，亮度=%u，熄屏时间=%u秒",
+             static_cast<unsigned>(brightness),
+             static_cast<unsigned>(auto_off_seconds));
 }

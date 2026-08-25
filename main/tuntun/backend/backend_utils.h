@@ -135,6 +135,7 @@ namespace tuntun::backend_internal
      */
     constexpr const char *kWeatherPath = "/api/device/weather";
     constexpr const char *kWeatherSettingsPath = "/api/device/weather/settings";
+    constexpr const char *kScreenSettingsPath = "/api/device/profile/screen-settings";
 
     /** @brief 使用设备访问 Token 管理自定义提醒的固定接口路径。 */
     constexpr const char *kCustomRemindersPath = "/api/device/custom-reminders";

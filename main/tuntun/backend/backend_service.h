@@ -175,6 +175,7 @@ private:
         WeatherSync,
         WeatherLocation,
         WeatherAnnouncement,
+        ScreenSettingsSync,
         NotificationSync,
         Heartbeat
     };
@@ -441,6 +442,8 @@ private:
     void ExecuteWeatherLocationJob(WeatherLocationTaskContext* context);
     /** @brief 执行天气播报设置任务并释放任务上下文。 */
     void ExecuteWeatherAnnouncementJob(WeatherAnnouncementTaskContext* context);
+    /** @brief 执行屏幕亮度与熄屏时间同步任务。 */
+    void ExecuteScreenSettingsSyncJob();
     /** @brief 执行主动通知同步任务。 */
     void ExecuteNotificationSyncJob();
     /** @brief 通过业务 EMQX 发布一次设备心跳。 */
@@ -601,6 +604,12 @@ private:
     void StartWeatherSync(bool force_refresh);
 
     /**
+     * @brief 在网络和设备凭据可用时把屏幕亮度与熄屏时间同步加入常驻后端 Worker。
+     * @details 屏幕设置不受屏保激活状态限制，任何时刻收到后端变更提示都应生效。
+     */
+    void StartScreenSettingsSync();
+
+    /**
      * @brief 周期检查定时器回调，只负责尝试启动天气任务，不直接执行网络请求。
      * @param context 指向当前 BackendService 单例。
      */
@@ -633,6 +642,12 @@ private:
      * @details HTTP 和 JSON 处理全部在常驻后端 Worker 中执行，不阻塞 LVGL、音频或应用主任务。
      */
     void RunWeatherSync();
+
+    /**
+     * @brief 使用设备 Token 获取、校验并应用屏幕亮度与熄屏时间。
+     * @details HTTP 和 JSON 处理全部在常驻后端 Worker 中执行，不阻塞 LVGL、音频或应用主任务。
+     */
+    void RunScreenSettingsSync();
 
     /**
      * @brief 把一组有效天气快照写入当前 LCD 表盘。
@@ -947,6 +962,15 @@ private:
      * @brief true 表示收到后端天气设置变更提示，需要忽略缓存并补做一次同步。
      */
     std::atomic<bool> weather_refresh_requested_{false};
+
+    /**
+     * @brief 串行保护屏幕亮度与熄屏时间同步的占用标记。
+     */
+    std::mutex screen_settings_mutex_;
+    /**
+     * @brief 当前屏幕设置同步占用标记；非空表示请求已排队或正在执行。
+     */
+    TaskHandle_t screen_settings_task_handle_ = nullptr;
 
     /**
      * @brief 串行保护待办提醒任务句柄、最近快照和成功时间戳。
