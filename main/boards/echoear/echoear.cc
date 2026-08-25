@@ -201,8 +201,9 @@ public:
         const int16_t current_ma = static_cast<int16_t>(
             current_data[0] | (current_data[1] << 8));
         level = EstimateBatteryLevel(voltage_mv);
-        charging = current_ma < -20;
-        discharging = current_ma > 20;
+        // 电量计约定：正向电流为充电（流入电池），负向为放电（流出电池）。
+        charging = current_ma > 20;
+        discharging = current_ma < -20;
         return true;
     }
 

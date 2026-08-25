@@ -129,7 +129,6 @@ void Application::Initialize() {
     // 将板级网络事件转换为界面提示和主循环事件。
     board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
         auto& board = Board::GetInstance();
-        board.WakeUpScreen();
         auto display = board.GetDisplay();
 
         switch (event) {

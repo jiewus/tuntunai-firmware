@@ -122,9 +122,6 @@ void LvglDisplay::ShowNotification(const std::string &notification, int duration
  * @details 实现会维护 LvglDisplay 的内部一致性；发生错误时记录日志，并避免向后续流程传播无效资源。
  */
 void LvglDisplay::ShowNotification(const char* notification, int duration_ms) {
-    // 通知属于用户可感知的状态变化，需要立即亮屏并重置自动熄屏计时。
-    Board::GetInstance().WakeUpScreen();
-
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "ShowNotification('%s') called before SetupUI() - message will be lost!", notification);
     }
@@ -147,15 +144,14 @@ void LvglDisplay::ShowNotification(const char* notification, int duration_ms) {
  * @brief 刷新界面顶部的时间、网络、电量和可选静音信息。
  * @param update_all true 时立即读取网络等全部状态；false 时网络状态按十秒周期读取，
  * 用于减少不必要的硬件查询和界面刷新。
- * @details 时间使用独立标签并始终按当前系统时间更新。时间刷新不会调用 WakeUpScreen()，
- * 因而不会破坏待机计时；网络、电量等状态变化可以恢复背光或刷新内容，但表盘
- * 已经显示时不会切换回普通对话界面。
+ * @details 时间使用独立标签并始终按当前系统时间更新。状态栏字段（时间、网络、
+ * 电量、静音）只刷新 LVGL 文本，不会调用 WakeUpScreen()，因而网络断开、图标
+ * 或电量变化这类后台状态变化都不会唤醒已自动熄灭的屏幕。
  */
 void LvglDisplay::UpdateStatusBar(bool update_all) {
     auto& app = Application::GetInstance();
     auto& board = Board::GetInstance();
     auto codec = board.GetAudioCodec();
-    bool visible_status_changed = false;
 
     // 静音标签只在包含静音图标的布局中创建；圆屏三栏布局不会创建该标签。
     {
@@ -165,11 +161,9 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             if (codec->output_volume() == 0 && !muted_) {
                 muted_ = true;
                 lv_label_set_text(mute_label_, FONT_AWESOME_VOLUME_XMARK);
-                visible_status_changed = true;
             } else if (codec->output_volume() > 0 && muted_) {
                 muted_ = false;
                 lv_label_set_text(mute_label_, "");
-                visible_status_changed = true;
             }
         }
     }
@@ -177,7 +171,7 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     /*
      * 时间拥有独立标签，因此无论设备处于待机、聆听还是播放状态都保持显示。
      * 系统尚未通过网络校准时间时显示占位符，避免把 1970 年的无效时间展示给用户。
-     * 此处不设置 visible_status_changed，防止每分钟刷新时间时唤醒已经自动熄灭的屏幕。
+     * 时间与网络、电量等状态栏字段一样只更新 LVGL 文本，不再唤醒已自动熄灭的屏幕。
      */
     if (time_label_ != nullptr) {
         char time_str[16] = "--:--";
@@ -217,7 +211,6 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
         if (battery_label_ != nullptr && battery_icon_ != icon) {
             battery_icon_ = icon;
             lv_label_set_text(battery_label_, battery_icon_);
-            visible_status_changed = true;
         }
         // Check low battery popup only when clock tick event is triggered
         // Because when initializing, the battery level is not ready yet.
@@ -225,7 +218,7 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             if (battery_level < 20 && discharging) {
                 if (lv_obj_has_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN)) { // Show if low battery popup is hidden
                     lv_obj_remove_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
-                    visible_status_changed = true;
+                    board.WakeUpScreen();
                     app.Schedule([&app]() {
                         app.PlaySound(Lang::Sounds::OGG_LOW_BATTERY);
                     });
@@ -257,16 +250,11 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
                 DisplayLockGuard lock(this);
                 network_icon_ = icon;
                 lv_label_set_text(network_label_, network_icon_);
-                visible_status_changed = true;
             }
         }
     }
 
     esp_pm_lock_release(pm_lock_);
-
-    if (visible_status_changed) {
-        board.WakeUpScreen();
-    }
 }
 
 /**
